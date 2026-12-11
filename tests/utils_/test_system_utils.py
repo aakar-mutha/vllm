@@ -130,3 +130,27 @@ raise SystemExit(1 if hung else proc.exitcode)
     env = os.environ | {"VLLM_WORKER_MULTIPROC_METHOD": "fork"}
     result = subprocess.run([sys.executable, "-c", script], env=env, timeout=120)
     assert result.returncode == 0
+
+
+@pytest.mark.parametrize("start_thread", [True, False])
+def test_fork_warns_about_running_threads(start_thread):
+    script = f"""
+import threading
+from vllm.utils.system_utils import get_mp_context
+
+if {start_thread}:
+    stop = threading.Event()
+    threading.Thread(target=stop.wait, name="busy-worker", daemon=True).start()
+get_mp_context()
+"""
+    env = os.environ | {"VLLM_WORKER_MULTIPROC_METHOD": "fork"}
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    output = result.stdout + result.stderr
+    assert ("Forking while" in output) == start_thread, output

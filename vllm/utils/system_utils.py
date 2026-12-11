@@ -10,6 +10,7 @@ import multiprocessing
 import os
 import signal
 import sys
+import threading
 from collections.abc import Callable, Generator
 from pathlib import Path
 
@@ -193,6 +194,21 @@ def _release_libgomp_threads() -> None:
             ctypes.CDLL(path).omp_pause_resource_all(_OMP_PAUSE_HARD)
 
 
+def _other_thread_names() -> list[str]:
+    """Names of this process's other OS threads, including native ones that
+    `threading` cannot see (e.g. Rust or Arrow pools). Empty off Linux."""
+    try:
+        tids = os.listdir("/proc/self/task")
+    except OSError:
+        return []
+    names = []
+    for tid in tids:
+        if tid != str(threading.get_native_id()):
+            with contextlib.suppress(OSError):
+                names.append(Path(f"/proc/self/task/{tid}/comm").read_text().strip())
+    return names
+
+
 def get_mp_context():
     """Get a multiprocessing context with a particular method (spawn or fork).
     By default we follow the value of the VLLM_WORKER_MULTIPROC_METHOD to
@@ -208,6 +224,14 @@ def get_mp_context():
     mp_method = envs.VLLM_WORKER_MULTIPROC_METHOD
     if mp_method == "fork":
         _release_libgomp_threads()
+        if threads := _other_thread_names():
+            logger.warning_once(
+                "Forking while %d other threads are running (%s). A thread "
+                "holding a lock at fork time can deadlock the worker. If "
+                "startup hangs, set VLLM_WORKER_MULTIPROC_METHOD=spawn.",
+                len(threads),
+                ", ".join(sorted(set(threads))),
+            )
     return multiprocessing.get_context(mp_method)
 
 
